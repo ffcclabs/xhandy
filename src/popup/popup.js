@@ -72,11 +72,14 @@
 
   const timeEl = document.getElementById("today-time");
   if (timeEl) {
-    const sec = todayData.seconds || 0;
+    const sec = XH.timeUsage.summary(s.timeUsage, todayKey, todayData.seconds).total;
     const h = Math.floor(sec / 3600);
     const m = Math.floor((sec % 3600) / 60);
     timeEl.textContent = `${h}:${String(m).padStart(2, "0")}`;
   }
+  const openTime = document.getElementById("open-time");
+  openTime.title = XH.t("time_title");
+  openTime.addEventListener("click", () => chrome.tabs.create({ url: chrome.runtime.getURL("src/time/time.html") }));
 
   // 2. Seven-day replies chart
   const chartBars = document.getElementById("chart-bars");
@@ -92,7 +95,7 @@
     const d = new Date();
     d.setDate(d.getDate() - i);
     const key = store.dayKey(d);
-    const count = (s.days && s.days[key] && s.days[key].replies) || 0;
+    const count = s.days?.[key]?.replies || 0;
     totalReplies += count;
     if (count > maxReplies) maxReplies = count;
     days.push({

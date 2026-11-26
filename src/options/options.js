@@ -567,7 +567,8 @@
     });
   }
 
-  store.onChange((all) => {
+  store.onChange((all, changed) => {
+    if (changed?.every(part => part === "timeUsage")) return;
     if (all && all.notes) {
       allNotes = all.notes;
       renderNotesList();

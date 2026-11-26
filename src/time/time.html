@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Time on X</title>
+    <link rel="stylesheet" href="time.css">
+  </head>
+  <body>
+    <main>
+      <h1 data-i18n="time_title">Time on X</h1>
+      <div class="date-row">
+        <label for="date" data-i18n="time_date">Local date</label>
+        <input id="date" type="date">
+      </div>
+      <section class="total">
+        <h2 data-i18n="time_total">Total foreground time on X</h2>
+        <output id="total">00:00:00</output>
+      </section>
+      <dl id="categories"></dl>
+      <p id="state" role="status"></p>
+      <div class="actions">
+        <button id="pause" type="button" disabled></button>
+        <button id="history-toggle" type="button" aria-expanded="false" aria-controls="history" data-i18n="time_history">View daily records</button>
+      </div>
+      <p id="error" role="alert" hidden></p>
+      <ul id="history" hidden></ul>
+    </main>
+    <script src="../locales/en.js"></script>
+    <script src="../locales/zh.js"></script>
+    <script src="../lib/i18n.js"></script>
+    <script src="../lib/icons.js"></script>
+    <script src="../lib/time-usage.js"></script>
+    <script src="../lib/store.js"></script>
+    <script src="time.js"></script>
+  </body>
+</html>

@@ -5,21 +5,37 @@
 (function () {
   const XH = globalThis.XH;
   const { store, sim, t } = XH;
+  const timing = XH.timeUsage;
 
   const SEL = {
-    tweet: 'article[data-testid="tweet"]',
+    tweet: 'article[data-testid="tweet"], article:not([data-testid])',
+    postHeader: ".x-middot-group",
+    modernPermalink: 'a[data-base-ui-tooltip-trigger][href*="/status/"]',
+    focalPermalink: "a[data-status][aria-current]",
+    analytics: 'a[href$="/analytics"]',
     userName: '[data-testid="User-Name"]',
-    like: '[data-testid="like"]',
-    unlike: '[data-testid="unlike"]',
-    reply: '[data-testid="reply"]',
+    like: '[data-testid="like"], button[aria-pressed="false"]:is([aria-label="Like" i], [aria-label$=" Like" i], [aria-label$="。点赞"], [aria-label$="。喜歡"], [aria-label$="。讚"])',
+    unlike: '[data-testid="unlike"], button[aria-pressed="true"]:is([aria-label="Liked" i], [aria-label$=" Liked" i], [aria-label="Unlike" i], [aria-label$=" Unlike" i], [aria-label$="。已点赞"], [aria-label$="。已喜歡"], [aria-label$="。已按讚"])',
+    reply: '[data-testid="reply"], a[href^="/compose/post?in_reply_to="]',
     send: '[data-testid="tweetButton"], [data-testid="tweetButtonInline"]',
-    textarea: '[data-testid^="tweetTextarea_"]',
-    followBtn: '[data-testid$="-follow"]',
-    unfollowBtn: '[data-testid$="-unfollow"]',
-    profileLink: 'a[data-testid="AppTabBar_Profile_Link"]',
+    modernSend: 'button[data-slot="xds-button"]',
+    modernTextarea: 'textarea[aria-multiline="true"][aria-autocomplete="list"]',
+    textarea: '[data-testid^="tweetTextarea_"], form textarea[aria-multiline="true"][aria-autocomplete="list"]',
+    followBtn: '[data-testid$="-follow"], button:is([aria-label^="Follow @" i], [aria-label^="关注 @"], [aria-label^="追蹤 @"])',
+    unfollowBtn: '[data-testid$="-unfollow"], button:is([aria-label^="Unfollow @" i], [aria-label^="Following @" i], [aria-label^="取消关注 @"], [aria-label^="正在关注 @"], [aria-label^="取消追蹤 @"])',
+    profileLink: 'a[data-testid="AppTabBar_Profile_Link"], nav a[aria-label="Profile"], nav a[aria-label="个人资料"], nav a[aria-label="個人資料"]',
     profileName: '[data-testid="UserName"]',
     tweetText: '[data-testid="tweetText"]',
   };
+  const POST_LABELS = new Set(["Post", "发帖", "發文", "發佈"]);
+  const REPLY_LABELS = new Set(["Reply", "回复", "回覆"]);
+
+  function focusedPost() {
+    const active = document.activeElement;
+    return active?.closest(SEL.tweet) ||
+      active?.closest('[role="link"]')?.querySelector(`:scope > :is(${SEL.tweet})`) ||
+      null;
+  }
 
   let S = null; // cached state
   const views = new Map(); // post id -> { n: views, at: when X reported it }; memory only
@@ -45,19 +61,71 @@
 
   // ---------- helpers ----------
 
+  function belongsToPost(el, article) {
+    return el.closest(SEL.tweet) === article &&
+      (article.matches('[data-testid="tweet"]') || el.closest('[role="link"]')?.closest(SEL.tweet) !== article);
+  }
+
+  function postName(article) {
+    return [...article.querySelectorAll(SEL.userName)].find(el => belongsToPost(el, article));
+  }
+
   function tweetInfo(article) {
-    const time = article.querySelector('a[href*="/status/"] time');
-    if (!time) return null;
-    const href = time.closest("a").getAttribute("href");
-    const parts = new URL(href, location.origin).pathname.split("/");
-    const i = parts.indexOf("status");
-    if (i < 1 || !store.isHandle(parts[i - 1])) return null;
+    const modern = !article.matches('[data-testid="tweet"]');
+    let anchor, id, handle;
+    for (const link of article.querySelectorAll(modern ? SEL.modernPermalink : 'a[href*="/status/"]')) {
+      if (!belongsToPost(link, article)) continue;
+      const match = link.pathname.match(/^\/([A-Za-z0-9_]{1,15})\/status\/(\d{1,20})$/);
+      if (!match) continue;
+      if (modern) {
+        const isFocal = link.matches(SEL.focalPermalink) && link.pathname === location.pathname;
+        if (!isFocal && !link.closest(SEL.postHeader)) continue;
+      } else if (!link.querySelector("time")) {
+        continue;
+      }
+      anchor = link;
+      [, handle, id] = match;
+      break;
+    }
+    if (!anchor) return null;
+    const markupTime = Date.parse(anchor.querySelector("time")?.getAttribute("datetime"));
+    // X encodes the post creation time in the upper bits of its status ID.
+    let time = Number.isFinite(markupTime) ? markupTime : postTimes.get(id);
+    if (time == null && id.length >= 16) time = Number((BigInt(id) >> 22n) + 1288834974657n);
     return {
-      handle: parts[i - 1],
-      id: parts[i + 1],
-      time: Date.parse(time.getAttribute("datetime")),
-      anchor: time.closest("a"),
+      handle,
+      id,
+      time,
+      anchor,
+      modern,
     };
+  }
+
+  function visibleViews(article, id) {
+    for (const link of article.querySelectorAll(SEL.analytics)) {
+      if (!link.getAttribute("href")?.endsWith(`/status/${id}/analytics`) || !belongsToPost(link, article)) continue;
+      const label = link.closest('[role="group"]')?.getAttribute("aria-label") || "";
+      // The group gives the exact number, even when the visible link is abbreviated (e.g. 13万).
+      const exactViews = /([\d][\d,.\u00a0\u202f ]*)\s*(?:views?\b|次观看|次觀看|浏览|瀏覽)/i;
+      const exact = label.match(exactViews) || link.textContent.match(exactViews);
+      const count = visibleCount(exact?.[1] ?? link.textContent);
+      if (count !== undefined) return count;
+    }
+  }
+
+  function visibleCount(text) {
+    if (!text || !/^\d+(?:[, .\u00a0\u202f]\d{3})*$/.test(text.trim())) return undefined;
+    const count = Number(text.replace(/\D/g, ""));
+    return Number.isSafeInteger(count) ? count : undefined;
+  }
+
+  function visibleReplyCount(article, id) {
+    for (const link of article.querySelectorAll(SEL.reply)) {
+      const url = link.getAttribute("href");
+      if (!url || !belongsToPost(link, article)) continue;
+      if (new URL(url, location.origin).searchParams.get("in_reply_to") !== id) continue;
+      return visibleCount(link.getAttribute("aria-label")?.match(/^[\d,.\u00a0\u202f ]+/)?.[0]);
+    }
   }
 
   function pageStatusAuthor() {
@@ -74,11 +142,12 @@
 
   // Views per hour since posting, from the count X sent with the post. Posts under 30 min old
   // count as 30 min so a handful of early views doesn't look like a spike.
-  function viewsPerHour(info) {
+  function viewsPerHour(info, article, now) {
     const v = views.get(info.id);
-    if (!v || !info.time) return null;
-    const hours = Math.max(0.5, (v.at - info.time) / 3600000);
-    return v.n / hours;
+    const count = v?.n ?? (info.modern ? visibleViews(article, info.id) : null);
+    if (count == null || !Number.isFinite(info.time) || info.time > now + 60000) return null;
+    const hours = Math.max(0.5, ((v?.at ?? now) - info.time) / 3600000);
+    return count / hours;
   }
 
   // ---------- post badges: age, heat, past interactions, key accounts, notes ----------
@@ -101,7 +170,7 @@
   }
 
   function handleAltS() {
-    const article = document.activeElement && document.activeElement.closest(SEL.tweet);
+    const article = focusedPost();
     const info = article && tweetInfo(article);
     if (!info) return toast(t("key_pick"), "warn");
     if (isMe(info.handle)) return;
@@ -135,7 +204,7 @@
   // The profile owner's own Follow / Following button, never one in a post, hover card or "Who to follow".
   function findProfileFollowButton(handle) {
     const b = findFollowButton(handle);
-    return b && !b.closest(SEL.tweet) && !b.closest('[data-testid="HoverCard"]') && !b.closest('[data-testid="sidebarColumn"]') ? b : null;
+    return b && !b.closest(SEL.tweet) && !b.closest('[role="tooltip"], [data-testid="HoverCard"], [data-testid="sidebarColumn"], aside') ? b : null;
   }
 
   function findProfileFallbackArea(handle) {
@@ -199,6 +268,7 @@
     // Before X's Follow button when there is one, else before the profile's action buttons or in its header.
     let target = findProfileFollowButton(handle);
     let insertBefore = true;
+    if (target?.parentElement?.matches("span.inline-grid")) target = target.parentElement;
     if (!target) {
       const fallback = findProfileFallbackArea(handle);
       if (!fallback) return removeBoth();
@@ -455,7 +525,7 @@
 
   // The account the user means: the focused post's author, else the profile in the URL.
   function targetHandle() {
-    const article = document.activeElement && document.activeElement.closest(SEL.tweet);
+    const article = focusedPost();
     const info = article && tweetInfo(article);
     return (info && info.handle) || profileHandleFromUrl();
   }
@@ -473,9 +543,41 @@
     openNoteEditor(handle);
   }
 
-  function annotate(article) {
+  let detailBadge = null;
+  let detailArticle = null;
+  let detailSelection = null;
+  let detailPath = location.pathname;
+
+  function clearDetailBadge() {
+    detailBadge?.remove();
+    detailBadge = null;
+    detailArticle = null;
+  }
+
+  function syncDetailPath() {
+    if (detailPath === location.pathname) return false;
+    detailPath = location.pathname;
+    detailSelection = null;
+    clearDetailBadge();
+    return true;
+  }
+
+  function detailStatusId() {
+    return detailPath.match(/^\/(?:[^/]+|i\/web)\/status\/(\d+)(?:\/(?:photo|video)\/\d+)?\/?$/)?.[1];
+  }
+
+  function annotate(article, statusId = detailStatusId()) {
+    // A detail post can contain another article with its own badge.
+    let badge = Array.from(article.querySelectorAll(".xh-badge"))
+      .find(node => node.closest(SEL.tweet) === article);
     const info = tweetInfo(article);
-    if (!info) return;
+    if (!info) {
+      badge?.remove();
+      if (detailArticle === article) clearDetailBadge();
+      article.removeAttribute("data-xh-tint");
+      article.removeAttribute("data-xh-key");
+      return;
+    }
     const now = Date.now();
     const s = S.settings;
     const p = S.people[info.handle.toLowerCase()];
@@ -492,13 +594,26 @@
     } else if (article.hasAttribute("data-xh-tint")) {
       article.removeAttribute("data-xh-tint");
     }
+    article.toggleAttribute("data-xh-key", isKey);
+
+    const floating = info.modern && !!statusId;
+    if (floating) {
+      badge?.remove();
+      const selected = detailSelection ? detailSelection === article : info.id === statusId;
+      if (!selected || !article.getClientRects().length) {
+        if (detailArticle === article) clearDetailBadge();
+        return;
+      }
+      detailArticle = article;
+      badge = detailBadge;
+    }
 
     const stale = now - info.time > s.staleHours * 3600 * 1000;
 
     // Each chip: [kind, text]. Kind picks the colour in content.css.
     const chips = [];
     if (s.showAge) {
-      const rate = s.showHeat ? viewsPerHour(info) : null;
+      const rate = s.showHeat ? viewsPerHour(info, article, now) : null;
       if (stale) {
         const text = rate != null ? t("per_hour", { n: XH.compact(rate) }) + " · " + t("stale") : t("stale");
         chips.push(["stale", text]);
@@ -554,7 +669,7 @@
       }
     }
     if (s.showReplies) {
-      const rep = replyCounts.get(info.id);
+      const rep = replyCounts.get(info.id) ?? (info.modern ? visibleReplyCount(article, info.id) : undefined);
       if (typeof rep === "number") {
         const mine = S.relMeta && S.relMeta.me && S.relMeta.me.followers;
         chips.push(["replies", XH.replyChip(rep, own ? undefined : authorFollowers.get(info.id), mine)]);
@@ -562,27 +677,41 @@
     }
 
     const showStar = !!(s.keyAccounts && !own);
-    let badge = article.querySelector(":scope .xh-badge");
     if (!chips.length && !showStar) {
-      if (badge) badge.remove();
+      if (floating) clearDetailBadge();
+      else badge?.remove();
       article.toggleAttribute("data-xh-key", false);
       return;
     }
     const key = JSON.stringify([info.id, chips, isKey, showStar]);
-    const host = article.querySelector(SEL.userName) || info.anchor.parentElement;
+    let host = article;
+    if (floating) {
+      host = document.body;
+    } else if (info.modern) {
+      const header = info.anchor.closest(SEL.postHeader) || info.anchor.parentElement;
+      const container = header.parentElement?.parentElement;
+      if (container?.closest(SEL.tweet) === article) host = container;
+    } else {
+      host = postName(article) || info.anchor.parentElement;
+    }
     let mounted = false;
     if (!badge) {
       badge = document.createElement("span");
       badge.className = "xh-badge";
+      if (floating) {
+        badge.classList.add("xh-detail-badge");
+        detailBadge = badge;
+      }
       host.appendChild(badge);
       mounted = true;
-    } else if (badge.dataset.post !== info.id) {
+    } else if (!floating && badge.dataset.post !== info.id) {
       // X can reuse a post's element for another post: start again in the name row.
       badge.classList.remove("xh-badge-row", "xh-badge-clip");
       host.appendChild(badge);
       mounted = true;
     }
     if (mounted) {
+      if (info.modern) badge.classList.add("xh-badge-row");
       // Shown in this list before: take the place it had then, so the post is as tall as X remembers it.
       const prev = placements.get(placeKey(info.id));
       if (prev) badge.dataset.lock = prev;
@@ -618,19 +747,26 @@
             e.preventDefault();
             e.stopPropagation();
             // Read the author when clicked, not when the star was made, in case the element was reused.
-            const now = tweetInfo(article);
+            const target = floating ? detailArticle : article;
+            const now = target && tweetInfo(target);
             if (now) toggleKeyAccount(now.handle);
           },
           true
         );
         nodes.push(star);
       }
+      if (floating) {
+        const owner = document.createElement("span");
+        owner.className = "xh-detail-owner";
+        owner.textContent = "@" + info.handle;
+        nodes.unshift(owner);
+      }
       badge.replaceChildren(...nodes);
-      if (badge.dataset.lock === "row") placeAsRow(article, badge); // now, before the frame is drawn
-      queueFit(article, badge);
+      if (!info.modern) {
+        if (badge.dataset.lock === "row") placeAsRow(article, badge); // now, before the frame is drawn
+        queueFit(article, badge);
+      }
     }
-    // An attribute, not a class: X rewrites the article's class on hover.
-    article.toggleAttribute("data-xh-key", isKey);
   }
 
   // Own row: above the post's own text (not a quoted post's), or right below the name row when the post has
@@ -638,12 +774,13 @@
   function placeAsRow(article, badge) {
     if (!badge.isConnected) return;
     badge.classList.add("xh-badge-row");
-    const text = [...article.querySelectorAll(SEL.tweetText)].find((el) => !el.closest('[role="link"]'));
+    const text = [...article.querySelectorAll(SEL.tweetText)]
+      .find(el => belongsToPost(el, article) && !el.closest('[role="link"]'));
     if (text) {
       if (badge.nextElementSibling !== text) text.before(badge);
       return;
     }
-    const name = article.querySelector(SEL.userName);
+    const name = postName(article);
     if (!name) return;
     const row = name.parentElement && name.parentElement !== article ? name.parentElement : name;
     if (row.nextElementSibling !== badge) row.after(badge);
@@ -695,18 +832,46 @@
 
   function annotateAll() {
     if (!S) return;
-    document.querySelectorAll(SEL.tweet).forEach(annotate);
+    syncDetailPath();
+    if (detailSelection && (!detailSelection.isConnected || !detailSelection.getClientRects().length)) detailSelection = null;
+    if (detailArticle && (!detailArticle.isConnected || !detailArticle.getClientRects().length)) clearDetailBadge();
+    const statusId = detailStatusId();
+    document.querySelectorAll(SEL.tweet).forEach(article => annotate(article, statusId));
     updateProfileButtons();
   }
 
+  function selectDetailPost(event) {
+    if (!event.isTrusted || !S || !detailStatusId()) return;
+    const article = event.target.closest(SEL.tweet) || event.target.closest('[role="link"]')?.querySelector(SEL.tweet);
+    if (!article || article === detailArticle || !tweetInfo(article)?.modern) return;
+    detailSelection = article;
+    annotate(article);
+  }
+
+  document.addEventListener("click", selectDetailPost, true);
+  document.addEventListener("focusin", selectDetailPost);
+  const detailNavigated = () => { if (syncDetailPath()) annotateAll(); };
+  window.addEventListener("popstate", detailNavigated);
+  window.navigation?.addEventListener("currententrychange", detailNavigated);
+
   // ---------- counting the user's own actions ----------
+
+  function composerValue(el) {
+    return (el.matches("textarea") ? el.value : el.innerText).trim();
+  }
 
   function composerText(container) {
     return Array.from(container.querySelectorAll(SEL.textarea))
       .filter((el) => !el.querySelector(SEL.textarea))
-      .map((el) => el.innerText.trim())
+      .map(composerValue)
       .filter(Boolean)
       .join("\n");
+  }
+
+  function modernSendKind(button) {
+    if (!button.matches(SEL.modernSend)) return null;
+    const label = button.textContent.trim();
+    return POST_LABELS.has(label) ? "post" : REPLY_LABELS.has(label) ? "reply" : null;
   }
 
   let pendingSend = null;
@@ -737,21 +902,22 @@
     });
   }
 
-  function onSend(button) {
+  function onSend(button, modernKind) {
     const now = Date.now();
     const dialog = button.closest('[role="dialog"]');
-    const text = composerText(dialog || document);
+    const form = button.closest("form");
+    const text = composerText(modernKind ? form : dialog || document);
     if (!text) return;
     if (now - lastSendAt < 1500 && text === lastSendText) return; // click + Ctrl+Enter for the same send
     lastSendAt = now;
     lastSendText = text;
 
-    let fallbackKind = "post";
+    let fallbackKind = modernKind || "post";
     let fallbackTo = null;
     if (dialog && pendingReply && now - pendingReply.t < 10 * 60 * 1000) {
       fallbackKind = "reply";
       fallbackTo = pendingReply.handle;
-    } else if (!dialog && button.matches('[data-testid="tweetButtonInline"]') && pageStatusAuthor()) {
+    } else if (!dialog && (modernKind === "reply" || button.matches('[data-testid="tweetButtonInline"]')) && pageStatusAuthor()) {
       fallbackKind = "reply";
       fallbackTo = pageStatusAuthor();
     }
@@ -809,11 +975,11 @@
     (e) => {
       if (!e.isTrusted) return;
       const el = e.target.closest(
-        [SEL.like, SEL.unlike, SEL.reply, SEL.send].join(",")
+        [SEL.like, SEL.unlike, SEL.reply, SEL.send, SEL.modernSend].join(",")
       );
       if (!el) return;
       const article = el.closest(SEL.tweet);
-      const info = article && tweetInfo(article);
+      const info = article && belongsToPost(el, article) && tweetInfo(article);
 
       if (el.matches(SEL.like) && info) {
         countLike(info, +1);
@@ -823,6 +989,9 @@
         pendingReply = { handle: info.handle, t: Date.now() };
       } else if (el.matches(SEL.send)) {
         onSend(el);
+      } else if (!el.disabled && el.closest("form")?.querySelector(SEL.modernTextarea)) {
+        const kind = modernSendKind(el);
+        if (kind) onSend(el, kind);
       }
     },
     true
@@ -840,19 +1009,31 @@
       // X's own shortcuts: j/k put focus on a post, l toggles like, r opens the reply box.
       // Read which post is focused (capture phase, before X toggles the button) and count it.
       if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "l" || e.key === "r") && !isTyping(e.target)) {
-        const article = document.activeElement && document.activeElement.closest(SEL.tweet);
+        const article = focusedPost();
         const info = article && tweetInfo(article);
         if (info) {
           if (e.key === "r") pendingReply = { handle: info.handle, t: Date.now() };
-          else if (article.querySelector(SEL.like)) countLike(info, +1);
-          else if (article.querySelector(SEL.unlike)) countLike(info, -1);
+          else {
+            const button = Array.from(article.querySelectorAll(`${SEL.like}, ${SEL.unlike}`))
+              .find((el) => belongsToPost(el, article));
+            if (button) countLike(info, button.matches(SEL.like) ? +1 : -1);
+          }
         }
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && e.target.closest(SEL.textarea)) {
-        const scope = e.target.closest('[role="dialog"]') || document;
-        const button = scope.querySelector(SEL.send);
-        if (button) onSend(button);
+      if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+        const box = e.target.closest(SEL.textarea);
+        if (!box) return;
+        if (box.matches(SEL.modernTextarea)) {
+          const form = box.closest("form");
+          const button = Array.from(form?.querySelectorAll(SEL.modernSend) || [])
+            .find((el) => !el.disabled && modernSendKind(el));
+          if (button) onSend(button, modernSendKind(button));
+        } else {
+          const scope = box.closest('[role="dialog"]') || document;
+          const button = scope.querySelector(SEL.send);
+          if (button) onSend(button);
+        }
       }
     },
     true
@@ -922,7 +1103,7 @@
       const box = e.target.closest && e.target.closest(SEL.textarea);
       if (!box) return;
       clearTimeout(dupTimer);
-      dupTimer = setTimeout(() => checkDup(box.innerText), 400);
+      dupTimer = setTimeout(() => checkDup(composerValue(box)), 400);
     },
     true
   );
@@ -954,7 +1135,7 @@
   function initHudDrag() {
     hudEl.addEventListener("pointerdown", (e) => {
       if (!e.isTrusted) return;
-      if (e.button !== 0 || hudDrag) return;
+      if (e.button !== 0 || hudDrag || e.target.closest(".xh-hud-time")) return;
       // Start from the position we set, not the box: the entrance animation may still be moving it.
       const curR = parseFloat(hudEl.style.right) || 16;
       const curB = parseFloat(hudEl.style.bottom) || 16;
@@ -1042,6 +1223,7 @@
     }
     hudEl.title = t("hud_hint");
     const d = { likes: 0, replies: 0, posts: 0, follows: 0, seconds: 0, ...(S.days[store.dayKey()] || {}) };
+    d.seconds = timing.summary(S.timeUsage, store.dayKey(), d.seconds).total;
     const goal = S.settings.dailyReplyGoal;
     const replies = goal ? `${d.replies}/${goal}` : String(d.replies);
     const follows = d.follows || 0;
@@ -1064,8 +1246,16 @@
       hudEl.dataset.key = key;
       hudEl.replaceChildren(
         ...items.map(([k, value, label, state]) => {
-          const el = document.createElement("span");
+          const el = document.createElement(k === "time" ? "button" : "span");
           el.className = "xh-hud-item";
+          if (k === "time") {
+            el.type = "button";
+            el.classList.add("xh-hud-time");
+            el.title = t("time_title");
+            el.addEventListener("click", event => {
+              if (event.isTrusted) chrome.runtime.sendMessage({ type: "xh-time-open" }).catch(() => {});
+            });
+          }
           el.dataset.k = k;
           if (state) el.dataset.state = state;
           const v = document.createElement("b");
@@ -1103,12 +1293,51 @@
 
   window.addEventListener("resize", applyHudPosition, { passive: true });
 
-  const TICK = 15;
-  setInterval(() => {
-    if (document.visibilityState === "visible" && document.hasFocus()) {
-      store.update(["days"], (s) => (store.today(s).seconds += TICK));
+  function isReplyComposer(scope) {
+    const buttons = scope?.querySelectorAll(`${SEL.send}, ${SEL.modernSend}`) || [];
+    return Array.from(buttons).some(button => REPLY_LABELS.has(button.textContent.trim()));
+  }
+
+  function editingReply() {
+    const dialogs = document.querySelectorAll('[role="dialog"]');
+    for (const dialog of dialogs) {
+      if (dialog.getClientRects().length && dialog.querySelector(SEL.textarea) && isReplyComposer(dialog)) return true;
     }
-  }, TICK * 1000);
+    const box = document.activeElement?.closest(SEL.textarea);
+    if (!box) return false;
+    if (isReplyComposer(box.closest("form"))) return true;
+    const label = box.getAttribute("aria-label") || box.getAttribute("placeholder") || "";
+    return /post your reply|回复|回覆/i.test(label) ||
+      (timing.category(location.pathname) === "post" &&
+        !box.closest('[role="dialog"]') && !!document.querySelector('[data-testid="tweetButtonInline"]'));
+  }
+
+  let timingStart = Date.now();
+  let timingKind = null;
+
+  function refreshTiming(stop = false) {
+    const end = Date.now();
+    const foreground = !stop && S && !S.timeUsage?.paused && document.visibilityState === "visible" &&
+      document.hasFocus();
+    const next = foreground ? timing.category(location.pathname, location.search, editingReply()) : null;
+    const elapsed = end - timingStart;
+    if (next === timingKind && elapsed >= 0 && elapsed < timing.heartbeat) return;
+    if (timingKind && elapsed > 0 && elapsed <= timing.maxGap) {
+      chrome.runtime.sendMessage({ type: "xh-time-record", start: timingStart, end, kind: timingKind }).catch(() => {});
+    }
+    timingStart = end;
+    timingKind = next;
+  }
+
+  setInterval(refreshTiming, 1000);
+  for (const event of ["focus", "pageshow", "popstate"]) {
+    window.addEventListener(event, () => refreshTiming());
+  }
+  for (const event of ["blur", "pagehide"]) window.addEventListener(event, () => refreshTiming(true));
+  for (const event of ["visibilitychange", "focusin", "focusout"]) {
+    document.addEventListener(event, () => queueMicrotask(refreshTiming));
+  }
+  window.navigation?.addEventListener("currententrychange", () => refreshTiming());
 
   // ---------- small toast (shared by the follow assistant) ----------
 
@@ -1187,7 +1416,7 @@
   }
 
   function startFollow() {
-    const article = document.activeElement && document.activeElement.closest(SEL.tweet);
+    const article = focusedPost();
     const info = article && tweetInfo(article);
     if (!info) return toast(t("follow_pick"), "warn");
     const handle = info.handle;
@@ -1335,6 +1564,7 @@
 
   function recordReplied(postId, t = Date.now()) {
     if (!store.isId(postId)) return;
+    if (Math.max(S?.replied?.[postId] || 0, repliedPending[postId] || 0) >= t) return;
     if (S) {
       if (!S.replied) S.replied = {};
       S.replied[postId] = t;
@@ -1401,7 +1631,7 @@
     if (!ids.length) return;
 
     mineLastWrite = Date.now();
-    store.update(["mine"], (s) => {
+    return store.update(["mine"], (s) => {
       for (const id of ids) {
         const updateRec = batch[id];
         const existing = s.mine[id];
@@ -1461,25 +1691,20 @@
 
     if (isReply && entry.inReplyTo) {
       const parentId = entry.inReplyTo;
-      if (postTimes.has(parentId)) {
-        updateData.pt = postTimes.get(parentId);
-      }
-      if (authorFollowers.has(parentId)) {
-        updateData.pf = authorFollowers.get(parentId);
-      }
+      // The current parent can expose its exact count in the page even when X's response omits it.
+      const parent = detailBadge?.dataset.post === parentId ? detailArticle :
+        document.querySelector(`.xh-badge[data-post="${parentId}"]`)?.closest(SEL.tweet);
+      const info = parent && tweetInfo(parent);
+      const pt = postTimes.get(parentId) ?? info?.time;
+      if (Number.isFinite(pt)) updateData.pt = pt;
+      const pf = authorFollowers.get(parentId) ?? (info && S.rel[info.handle.toLowerCase()]?.fo);
+      if (typeof pf === "number") updateData.pf = pf;
       const mf = S?.relMeta?.me?.followers;
       if (typeof mf === "number" && mf > 0) {
         updateData.mf = mf;
       }
-      const pv = views.get(parentId);
-      const pt = updateData.pt;
-      if (pv && typeof pv.n === "number" && typeof pv.at === "number" && typeof pt === "number") {
-        const hours = Math.max(0.5, (pv.at - pt) / 3600000);
-        const rate = pv.n / hours;
-        if (Number.isFinite(rate) && rate >= 0) {
-          updateData.ph = rate;
-        }
-      }
+      const rate = viewsPerHour({ id: parentId, time: pt, modern: !!info?.modern }, parent, Date.now());
+      if (rate != null) updateData.ph = rate;
     }
 
     queueMineRecord(entry.id, updateData);
@@ -1624,7 +1849,7 @@
           // Only a confirmation the user's own send is waiting for: a forged one finds no pending send.
           if (entry.id) recordOwnCreated(entry);
           if (entry.inReplyTo) {
-            recordReplied(entry.inReplyTo, Date.now());
+            recordReplied(entry.inReplyTo, entry.at ?? Date.now());
           }
           // Close as soon as X has answered every request, so a forged confirmation has no window.
           if (--pendingSend.inflight <= 0) clearPending();
@@ -1636,6 +1861,13 @@
     if (payload.n && payload.n.length) recordInbound(payload.n);
     const me = myHandle();
     const meLower = me ? me.toLowerCase() : null;
+    const meUser = meLower ? users.find((u) => u.handle.toLowerCase() === meLower) : null;
+    if (meUser) {
+      const followers = meUser.followers ?? S?.relMeta?.me?.followers ?? 0;
+      const id = meUser.id || S?.relMeta?.me?.id || null;
+      scheduleMe({ handle: meUser.handle, followers, id, t: Date.now() });
+      if (typeof meUser.followers === "number") recordDailyFollowers(meUser.followers);
+    }
     if (payload.v.length) {
       for (const p of payload.v) {
         if (typeof p.views === "number") remember(views, p.id, { n: p.views, at: payload.at });
@@ -1645,27 +1877,16 @@
           if (p.author) remember(handleFollowers, p.author.toLowerCase(), p.authorFollowers);
         }
         if (typeof p.at === "number") remember(postTimes, p.id, p.at);
-        if (meLower && p.author && p.author.toLowerCase() === meLower) {
-          if (p.inReplyTo) recordReplied(p.inReplyTo, payload.at || Date.now());
-          recordOwnResponse(p, payload.at || Date.now());
-        }
+      }
+      // A reply and its parent can arrive together in either order.
+      for (const p of payload.v) {
+        if (!meLower || p.author?.toLowerCase() !== meLower) continue;
+        if (p.inReplyTo) recordReplied(p.inReplyTo, p.at ?? payload.at ?? Date.now());
+        recordOwnResponse(p, payload.at || Date.now());
       }
       [views, replyCounts, authorFollowers, handleFollowers, postTimes].forEach((m) => trim(m));
       clearTimeout(annotateTimer);
       annotateTimer = setTimeout(annotateAll, 250);
-    }
-    if (me && users.length) {
-      const meUser = users.find((u) => u.handle.toLowerCase() === meLower);
-      if (meUser) {
-        const followers = typeof meUser.followers === "number"
-          ? meUser.followers
-          : ((S && S.relMeta && S.relMeta.me && S.relMeta.me.followers) || 0);
-        const id = meUser.id || (S && S.relMeta && S.relMeta.me && S.relMeta.me.id) || null;
-        scheduleMe({ handle: meUser.handle, followers, id, t: Date.now() });
-        if (typeof meUser.followers === "number") {
-          recordDailyFollowers(meUser.followers);
-        }
-      }
     }
     if (!users.length) return;
     for (const u of users) {
@@ -2407,13 +2628,19 @@
 
   let annotateTimer = null;
   new MutationObserver((records) => {
-    clearTimeout(annotateTimer);
-    annotateTimer = setTimeout(annotateAll, 250);
     if (!S) return;
     // New posts get their badge now, before the frame is drawn. Going back makes X remount a list at a
     // saved position; a post that grows after X has measured it makes X's list jump.
     const fresh = new Set();
+    let pageChanged = false;
     for (const record of records) {
+      // Updating, moving or removing our own badge must not schedule another scan.
+      if (record.target.closest?.(".xh-badge")) continue;
+      const changed = [...record.addedNodes, ...record.removedNodes];
+      if (changed.every(node => node.matches?.(".xh-badge"))) continue;
+      pageChanged = true;
+      const updated = record.target.closest?.(SEL.tweet);
+      if (updated) fresh.add(updated);
       for (const node of record.addedNodes) {
         if (node.nodeType !== 1 || node.closest(".xh-badge")) continue;
         const article = node.closest(SEL.tweet);
@@ -2421,11 +2648,22 @@
         else node.querySelectorAll(SEL.tweet).forEach((a) => fresh.add(a));
       }
     }
-    fresh.forEach(annotate);
+    if (!pageChanged) return;
+    syncDetailPath();
+    clearTimeout(annotateTimer);
+    annotateTimer = setTimeout(annotateAll, 250);
+    const statusId = detailStatusId();
+    fresh.forEach(article => annotate(article, statusId));
   }).observe(document.body, { childList: true, subtree: true });
 
-  store.onChange((s) => {
+  store.onChange((s, changed) => {
+    const wasPaused = !!S?.timeUsage?.paused;
     S = s;
+    if (wasPaused !== !!s.timeUsage?.paused) refreshTiming();
+    if (changed?.length === 1 && changed[0] === "timeUsage") {
+      renderHud();
+      return;
+    }
     if (s && s.settings) XH.setLang(XH.resolveLang(s.settings.lang, navigator.language));
     if (!s.settings.dupWarn) hideDup();
     if (panelMode === "keys" && s.settings && !s.settings.keyAccounts) togglePanel(false);
@@ -2438,16 +2676,16 @@
 
   store.get().then((s) => {
     S = s;
+    refreshTiming();
     if (s && s.settings) XH.setLang(XH.resolveLang(s.settings.lang, navigator.language));
     annotateAll();
     renderHud();
     // Arrived here from Shift+F's profile fallback? Arm the Follow button.
     resumePendingFollow();
     restorePanel();
+    // Replay the first response after the state is ready to accept reply and review records.
+    window.dispatchEvent(new CustomEvent("xh-ready"));
   });
-
-  // Ask page-hook.js to replay relationships it saw before this script loaded.
-  window.dispatchEvent(new CustomEvent("xh-ready"));
 
   // Refresh ages once a minute.
   setInterval(annotateAll, 60000);

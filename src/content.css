@@ -93,6 +93,31 @@
   margin: 2px 0 6px;
   overflow: visible;
 }
+.xh-badge.xh-detail-badge {
+  position: fixed;
+  z-index: 2147482999;
+  right: 16px;
+  bottom: 60px;
+  box-sizing: border-box;
+  max-width: min(34rem, calc(100vw - 32px));
+  max-height: 52px;
+  overflow: hidden;
+  padding: 5px 8px;
+  gap: 4px;
+  border: 1px solid var(--xh-line);
+  border-radius: 10px;
+  background: var(--xh-surface);
+  box-shadow: var(--xh-shadow);
+  font-family: var(--xh-font);
+}
+.xh-detail-owner {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 0 1 auto;
+  color: var(--xh-muted);
+  font-size: 12px;
+}
 /* A badge kept in a name row it no longer fits (see placements in content.js): the star stays clickable. */
 .xh-badge.xh-badge-clip .xh-star {
   order: -1;
@@ -559,6 +584,15 @@ button.xh-note-save:hover {
 }
 .xh-hud-item + .xh-hud-item {
   border-left: 1px solid var(--xh-line);
+}
+.xh-hud-time {
+  border: 0;
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+}
+.xh-hud-time:hover, .xh-hud-time:focus-visible {
+  background: var(--xh-subtle);
 }
 .xh-hud-item b {
   font-family: inherit;

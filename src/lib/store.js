@@ -1,6 +1,6 @@
 // All state lives in chrome.storage.local. Nothing leaves the browser.
 // Each top-level part (settings, rel, ...) is its own key ("xh:rel"), so a write touches only the parts
-// it changes: the 15-second time tick rewrites a few bytes of "xh:days", not 30,000 relationships.
+// it changes, leaving unrelated records alone.
 (function () {
   const XH = (globalThis.XH = globalThis.XH || {});
   const PREFIX = "xh:";
@@ -60,6 +60,7 @@
     keys: {}, // handle (lowercase) -> { h: displayHandle, t: addedAt }
     notes: {}, // handle (lowercase) -> { h, id?, s?, tags?, text?, t, u }
     mine: {}, // id -> { k, t, v?, l?, r?, u?, to?, x?, pt?, pf?, mf?, ph? }
+    timeUsage: {}, // foreground intervals by local date
   };
   const PARTS = Object.keys(DEFAULTS);
   // Allowed range of each number setting with a field on the settings page. The settings page and import
@@ -447,6 +448,7 @@
       }
     }
     capNotes(out.notes);
+    out.timeUsage = XH.timeUsage ? XH.timeUsage.clean(s.timeUsage) : {};
     return out;
   }
 
@@ -737,7 +739,7 @@
       if (!changed.length) return;
       if (!state) state = await get();
       else for (const part of changed) state[part] = partWithDefaults(part, changes[keyOf(part)].newValue);
-      cb(withDefaults(state));
+      cb(withDefaults(state), changed);
     });
   }
 
@@ -750,7 +752,8 @@
   }
 
   async function reset() {
-    await chrome.storage.local.remove([...PARTS.map(keyOf), VERSION_KEY, LEGACY_KEY]);
+    // Include any records retained from the retired daily sync.
+    await chrome.storage.local.remove([...PARTS.map(keyOf), VERSION_KEY, LEGACY_KEY, keyOf("todaySync")]);
   }
 
   // Accounts followed by the user that do not follow back.

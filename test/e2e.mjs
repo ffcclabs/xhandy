@@ -11,6 +11,8 @@ import assert from "node:assert";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const fixture = readFileSync(join(root, "test/fixtures/timeline.html"), "utf8");
+const modernTimeline = readFileSync(join(root, "test/fixtures/modern-timeline.html"), "utf8");
+const modernPostData = readFileSync(join(root, "test/fixtures/modern-post-data.json"), "utf8");
 const profile = readFileSync(join(root, "test/fixtures/profile.html"), "utf8");
 const following = readFileSync(join(root, "test/fixtures/following.html"), "utf8");
 const status = readFileSync(join(root, "test/fixtures/status.html"), "utf8");
@@ -140,6 +142,45 @@ try {
     }
     const name = Object.keys(api).find((k) => r.request().url().endsWith("/" + k));
     if (name) return r.fulfill({ status: 200, contentType: "application/json", body: api[name] });
+    if (r.request().url() === "https://x.com/home?layout=modern") {
+      return r.fulfill({ status: 200, contentType: "text/html", body: modernTimeline });
+    }
+    if (r.request().url() === "https://x.com/home?layout=modern-preload") {
+      const packet = JSON.stringify(modernPostData);
+      const initial = '<script>window.__INITIAL_DATA__={viewerId:"99",viewerScreenName:"me_test"};</script>';
+      const preload = `<script>window.preload={requestId:3,result:{kind:"json",value:${packet}}};document.currentScript.remove()</script>`;
+      const body = modernTimeline.replace("<nav>", initial + preload + "<nav>");
+      return r.fulfill({ status: 200, contentType: "text/html", body });
+    }
+    if (r.request().url().split("?")[0] === "https://x.com/modernfriend/status/2000000000000000000") {
+      const created = new Date(Date.now() - 2 * 3600000).toISOString();
+      const footer = `
+        <span><a data-base-ui-tooltip-trigger data-status aria-current="page" href="/modernfriend/status/2000000000000000000"><time datetime="${created}">12:30 · 26 November</time></a></span>
+        <a id="modern-detail-views" href="/modernfriend/status/2000000000000000000/analytics">1,300浏览</a>`;
+      const flat = new URL(r.request().url()).searchParams.get("layout") === "flat";
+      const focal = `
+        <article id="modern-focal">
+          <article id="modern-detail-quote" tabindex="-1"><div><div><div class="x-middot-group">
+            <a data-base-ui-tooltip-trigger href="/quoted/status/1900000000000000000">1天</a>
+          </div></div></div></article>
+          ${flat ? footer : "<div><div><div>" + footer + "</div></div></div>"}
+        <div role="group" aria-label="14 回复">
+          <a href="/compose/post?in_reply_to=2000000000000000000" aria-label="14 条回复。回复">14</a>
+        </div></article>
+        <script>document.querySelector("#modern-focal").dataset.nativeHeight =
+          document.querySelector("#modern-focal").scrollHeight;</script>`;
+      return r.fulfill({ status: 200, contentType: "text/html", body: modernTimeline.replace("</main>", focal + "</main>") });
+    }
+    if (r.request().url() === "https://x.com/modernfriend") {
+      const body = `<!doctype html><meta charset="utf-8">
+        <nav><a href="/me_test" aria-label="个人资料">个人资料</a></nav>
+        <main><h1>Modern Friend</h1>
+          <div><span class="inline-grid"><button data-slot="xds-button" data-base-ui-tooltip-trigger aria-label="关注 @modernfriend">关注</button></span></div>
+          <div role="tablist"><a role="tab">帖子</a></div>
+          <script>window.profileFollowClicks=0;document.querySelector('button').addEventListener('click',()=>window.profileFollowClicks++);</script>
+        </main>`;
+      return r.fulfill({ status: 200, contentType: "text/html", body });
+    }
     if (new URL(r.request().url()).pathname === "/me_test/following") return r.fulfill({ status: 200, contentType: "text/html", body: following });
     if (new URL(r.request().url()).pathname === "/me_test") return r.fulfill({ status: 200, contentType: "text/html", body: profile.replace(/@eve/g, "@me_test").replace(/Eve/g, "Me") });
     if (new URL(r.request().url()).pathname === "/eve") return r.fulfill({ status: 200, contentType: "text/html", body: profile });
@@ -1995,10 +2036,13 @@ try {
   await step("popup shows today's numbers and not following back count against seeded storage", async () => {
     const d = new Date();
     const todayKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    const yesterday = new Date(d.getFullYear(), d.getMonth(), d.getDate() - 1);
+    const yesterdayKey = `${yesterday.getFullYear()}-${String(yesterday.getMonth() + 1).padStart(2, "0")}-${String(yesterday.getDate()).padStart(2, "0")}`;
 
     await setStoredPart("days", {
       [todayKey]: { likes: 12, replies: 23, posts: 4, follows: 5, seconds: 3660 },
     });
+    await setStoredPart("timeUsage", {});
     await setStoredPart("rel", {
       u1: { f: true, fb: false, t: 100 },
       u2: { f: true, fb: false, t: 100 },
@@ -2010,6 +2054,13 @@ try {
       m1: { f: true, fb: true, t: 100 },
     });
     await setStoredPart("relMeta", { me: { handle: "me_test" } });
+    await setStoredPart("todaySync", {
+      me_test: {
+        day: todayKey, phase: "complete",
+        items: Object.fromEntries(Array.from({ length: 100 }, (_, i) => [String(i + 101), "r"])),
+        history: { [yesterdayKey]: { posts: 4, replies: 91 } },
+      },
+    });
     await setStoredPart("keys", {
       qk1: { h: "qk1", t: 100 },
       qk2: { h: "qk2", t: 100 },
@@ -2020,7 +2071,7 @@ try {
       await p.goto(`chrome-extension://${extId}/src/popup/popup.html`);
       await p.waitForSelector(".today-grid");
 
-      // Verify today's numbers
+      // Retired sync records cannot override today's local totals or the replies chart.
       assert.strictEqual(await p.textContent("#today-likes"), "12");
       assert.strictEqual(await p.textContent("#today-replies"), "23");
       assert.strictEqual(await p.textContent("#today-posts"), "4");
@@ -2048,6 +2099,7 @@ try {
       await updateSettings({ keyAccounts: true });
       await p.close();
       await setStoredPart("days", {});
+      await setStoredPart("todaySync", {});
       await setStoredPart("rel", {});
       await setStoredPart("keys", {});
       await setStoredPart("relMeta", { last: 0, scan: 0, me: { handle: null, followers: 0, id: null, t: 0 } });
@@ -3340,6 +3392,213 @@ try {
 
     // Restore setting
     await updateSettings({ review: true, lang: "en" });
+  });
+  await step("modern home shows exact visible heat and preserved mutuals for the outer post", async () => {
+    await updateSettings({ lang: "zh", showAge: true, showHeat: true, showRel: true });
+    const t = Date.now();
+    await setStoredPart("rel", {
+      modernfriend: { f: true, fb: true, t },
+      me_test: { f: true, fb: true, t },
+    });
+    await page.goto("https://x.com/home?layout=modern");
+    await page.waitForSelector("#modern .xh-rel-mutual", { timeout: 4000 });
+    assert.match(await page.locator("#modern .xh-rel-mutual").innerText(), /互关/);
+    assert.match(await page.locator("#modern .xh-hot").innerText(), /2\.6万\/时/);
+    assert.equal(await page.locator("#modern .xh-badge-row").count(), 1);
+    assert.match(await page.locator("#modern .xh-replies").innerText(), /2/);
+    assert.equal(await page.locator("#quoted .xh-badge").count(), 0);
+    await page.waitForSelector("#modern-own .xh-age");
+    assert.equal(await page.locator("#modern-own .xh-rel-mutual").count(), 0);
+    assert.equal(await page.locator("#no-permalink .xh-badge").count(), 0);
+
+    await page.evaluate(() => {
+      const group = document.querySelector("#modern [role=group]");
+      group.setAttribute("aria-label", "14,000 views");
+      group.append(document.createElement("i"));
+    });
+    await page.waitForFunction(() => document.querySelector("#modern .xh-hot")?.textContent.includes("2.8万"));
+    await updateSettings({ showRel: false });
+    await page.locator("#modern .xh-rel-mutual").waitFor({ state: "detached" });
+    assert.equal(await page.locator("#modern .xh-hot").count(), 1);
+  });
+  await step("modern manual like, unlike, and reply update interaction counts and post tint", async () => {
+    await updateSettings({ showTint: true, showSeen: true, showInbound: true });
+    const t = Date.now();
+    await setStoredPart("people", {
+      modernfriend: { likes: 0, replies: 0, last: 0, in: { likes: 4, replies: 0, quotes: 0, mentions: 0, last: t } },
+    });
+    const like = page.locator("#modern-like");
+    await like.click();
+    await page.locator("#modern[data-xh-tint]").waitFor();
+    assert.match(await page.locator("#modern").evaluate(e => getComputedStyle(e).backgroundImage), /linear-gradient/);
+    assert.equal((await storedPart("people")).modernfriend.likes, 1);
+
+    await like.click();
+    await page.locator("#modern[data-xh-tint]").waitFor({ state: "detached" });
+    assert.equal((await storedPart("people")).modernfriend.likes, 0);
+
+    await page.locator("#modern-wrapper").press("l");
+    await page.locator("#modern[data-xh-tint]").waitFor();
+    assert.equal((await storedPart("people")).modernfriend.likes, 1);
+    await page.locator("#modern-wrapper").press("l");
+    await page.locator("#modern[data-xh-tint]").waitFor({ state: "detached" });
+
+    await page.locator("#modern-reply").click();
+    const draft = "A modern reply for the original post";
+    await page.locator("#compose textarea").fill(draft);
+    await page.locator("#compose button").click();
+    await page.locator("#modern[data-xh-tint]").waitFor();
+    assert.equal((await storedPart("people")).modernfriend.replies, 1);
+    assert.equal((await storedSent()).at(-1).text, draft);
+  });
+  await step("streamed X preload retains reply analytics, viewed relationships and inbound data", async () => {
+    await updateSettings({ review: true });
+    await setStoredPart("mine", {});
+    await setStoredPart("replied", {});
+    await setStoredPart("people", {});
+    await setStoredPart("inSeen", {});
+    await page.goto("https://x.com/home?layout=modern-preload");
+    const options = await ctx.newPage();
+    try {
+      await options.goto(`chrome-extension://${extId}/src/options/options.html`);
+      await options.waitForFunction(async () => {
+        const saved = await chrome.storage.local.get(["xh:mine", "xh:replied", "xh:people", "xh:relMeta"]);
+        return saved["xh:mine"]?.["1001"]?.v === 320 &&
+          saved["xh:replied"]?.["1002"] === 1795505000123 &&
+          saved["xh:people"]?.modernfriend?.in?.replies === 1 &&
+          saved["xh:relMeta"]?.me?.followers === 100;
+      }, null, { timeout: 16000 });
+      const stored = await options.evaluate(() => chrome.storage.local.get("xh:mine"));
+      assert.deepEqual(Object.fromEntries(
+        Object.entries(stored["xh:mine"]["1001"]).filter(([k]) => ["k","v","l","r","pt","pf","mf"].includes(k))
+      ), { k: "r", v: 320, l: 9, r: 3, pt: 1795504800123, pf: 500, mf: 100 });
+    } finally {
+      await options.close();
+    }
+  });
+  await step("modern detail shows one floating badge and preserves the native height on view updates", async () => {
+    await updateSettings({ showRel: true, lang: "zh" });
+    await setStoredPart("rel", { modernfriend: { f: true, fb: true, t: Date.now() } });
+    await page.goto("https://x.com/modernfriend/status/2000000000000000000");
+    const focal = page.locator("#modern-focal");
+    const badge = page.locator('.xh-detail-badge[data-post="2000000000000000000"]');
+    await badge.locator(".xh-rel-mutual").waitFor();
+    assert.match(await badge.locator(".xh-replies").innerText(), /14/);
+    assert.match(await badge.locator(".xh-age").innerText(), /6\d{2}\/时/);
+    const layout = () => focal.evaluate(article => ({
+      count: article.querySelectorAll(".xh-badge").length,
+      height: article.scrollHeight,
+    }));
+    const native = { count: 0, height: Number(await focal.getAttribute("data-native-height")) };
+    assert.deepEqual(await layout(), native);
+
+    await page.locator("#modern-detail-views").evaluate(link => { link.textContent = "1,700浏览"; });
+    await badge.locator(".xh-age").getByText(/8\d{2}\/时/).waitFor({ timeout: 5000 });
+    await page.waitForTimeout(750);
+    assert.deepEqual(await layout(), native, "updating X's view count changed the native post height");
+    assert.equal(await page.locator(".xh-detail-badge").count(), 1);
+    await focal.locator("#modern-detail-quote").focus();
+    await page.locator('.xh-detail-badge[data-post="1900000000000000000"]').waitFor();
+    assert.deepEqual(await layout(), native);
+  });
+  await step("shallow detail routes clear their floating badge when the timeline returns via SPA navigation", async () => {
+    await page.goto("https://x.com/modernfriend/status/2000000000000000000?layout=flat");
+    await page.locator('body > .xh-detail-badge[data-post="2000000000000000000"]').waitFor();
+    assert.equal(await page.locator("article .xh-badge").count(), 0);
+    await page.evaluate(() => history.pushState({}, "", "/home?layout=modern"));
+    await page.locator("#modern .xh-badge").waitFor();
+    assert.equal(await page.locator(".xh-detail-badge").count(), 0);
+  });
+  await step("modern profiles show Notes and Top posts, and the assistant only focuses Follow", async () => {
+    await updateSettings({ localNotes: true, topPosts: true });
+    await setStoredPart("rel", { modernfriend: { f: false, fb: false, t: Date.now() } });
+    await page.goto("https://x.com/home?layout=modern");
+    await page.locator("#modern-wrapper").press("Shift+F");
+    await page.waitForURL("https://x.com/modernfriend");
+    await page.waitForSelector('button[aria-label="关注 @modernfriend"].xh-follow-focus');
+    assert.equal(await page.evaluate(() => window.profileFollowClicks), 0);
+    await page.keyboard.press("Escape");
+    await page.locator("button.xh-note-btn").click();
+    await page.waitForSelector("div.xh-note");
+    await page.keyboard.press("Escape");
+    await page.locator("button.xh-top").click();
+    await page.waitForURL(url => url.pathname === "/search" && url.searchParams.get("q").includes("from:modernfriend"));
+  });
+  await step("foreground time dashboard records five categories, history and pause", async () => {
+    const oldDay = "2025-01-02";
+    await page.goto("about:blank");
+    await updateSettings({ hud: true, lang: "zh" });
+    await setStoredPart("timeUsage", {});
+    await setStoredPart("days", { [oldDay]: { seconds: 1339 } });
+    await page.goto("https://x.com/home?layout=modern");
+    // Playwright emulates document focus by default, even in background tabs.
+    const session = await ctx.newCDPSession(page);
+    await session.send("Emulation.setFocusEmulationEnabled", { enabled: false });
+    await page.bringToFront();
+    await page.waitForFunction(() => document.hasFocus() && document.querySelector(".xh-hud-time"));
+    assert.equal(await page.locator(".xh-hud button").count(), 1);
+    await page.waitForTimeout(1100);
+    await page.locator("#modern-reply").click();
+    await page.locator("#compose textarea").focus();
+    await page.waitForTimeout(1300);
+    await page.evaluate(() => {
+      document.activeElement.blur();
+      document.querySelector("#compose").hidden = true;
+    });
+    for (const path of ["/modernfriend/status/2000000000000000000", "/notifications", "/explore"]) {
+      await page.evaluate(url => history.pushState({}, "", url), path);
+      await page.waitForTimeout(1250);
+    }
+
+    const opened = ctx.waitForEvent("page");
+    await page.locator(".xh-hud-time").click();
+    const dashboard = await opened;
+    try {
+      await dashboard.waitForURL(`chrome-extension://${extId}/src/time/time.html`);
+      await dashboard.bringToFront();
+      await page.waitForFunction(() => !document.hasFocus(), null, { polling: 100, timeout: 5000 });
+      const expectTotal = async (value) => dashboard.waitForFunction(
+        expected => document.getElementById("total").textContent === expected, value
+      );
+      await dashboard.waitForFunction(() => [...document.querySelectorAll(".row:not([hidden]) dd")]
+        .filter(el => el.textContent !== "00:00:00").length === 5);
+      assert.equal(await dashboard.title(), "X 运营计时");
+      await dashboard.waitForTimeout(200);
+      const runningTotal = await dashboard.locator("#total").innerText();
+      await dashboard.waitForTimeout(5200);
+      assert.equal(await dashboard.locator("#total").innerText(), runningTotal, "background time was counted");
+
+      const today = await dashboard.locator("#date").inputValue();
+      await dashboard.locator("#history-toggle").click();
+      await dashboard.locator(`#history button[data-day="${oldDay}"]`).click();
+      await expectTotal("00:22:19");
+      assert.equal(await dashboard.locator('[data-kind="legacy"] dd').innerText(), "00:22:19");
+      await dashboard.locator("#date").fill(today);
+      await expectTotal(runningTotal);
+
+      await dashboard.locator("#pause").click();
+      await dashboard.waitForFunction(() => document.getElementById("state").dataset.paused === "true");
+      await page.bringToFront();
+      await page.waitForTimeout(5300);
+      await dashboard.bringToFront();
+      assert.equal(await dashboard.locator("#total").innerText(), runningTotal, "paused time was counted");
+      await dashboard.locator("#pause").click();
+      await dashboard.waitForFunction(() => document.getElementById("state").dataset.paused === "false");
+      await page.bringToFront();
+      await dashboard.waitForFunction(before => document.getElementById("total").textContent !== before, runningTotal, { polling: 150, timeout: 9000 });
+
+      const popup = await ctx.newPage();
+      await popup.goto(`chrome-extension://${extId}/src/popup/popup.html`);
+      const popupOpened = ctx.waitForEvent("page");
+      await popup.locator("#open-time").click();
+      const popupDashboard = await popupOpened;
+      await popupDashboard.waitForURL(dashboard.url());
+      await popupDashboard.close();
+      await popup.close();
+    } finally {
+      await dashboard.close();
+      await session.detach();
+    }
   });
 } finally {
   await ctx.close();

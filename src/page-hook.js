@@ -1,7 +1,6 @@
 // Runs in the page's own JS world (MAIN) so it can see the responses X's web app already
-// receives. It never sends requests of its own and never modifies responses: it clones a
-// response, reads follow relationships, post view counts and the user's own follows/unfollows
-// out of it, and hands them to the content script.
+// receives, including data X embeds in the first page. It never sends requests of its own
+// or modifies responses. It passes the fields Xhandy uses to the content script.
 (function () {
   // Walk any JSON value and collect User objects that carry relationship info.
   function collectRelations(root) {
@@ -54,6 +53,42 @@
     return s.replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">");
   }
 
+  function postTime(tweet) {
+    const milliseconds = tweet.details?.created_at_ms;
+    return Number.isFinite(milliseconds) && milliseconds > 0
+      ? milliseconds
+      : Date.parse(tweet.legacy?.created_at);
+  }
+
+  function postReply(tweet) {
+    const parent = tweet.reply_to_results;
+    const target = tweet.reply_to_user_results;
+    const user = target?.result;
+    return {
+      id: parent?.rest_id ?? tweet.legacy?.in_reply_to_status_id_str,
+      handle: user?.core?.screen_name ?? user?.legacy?.screen_name ?? tweet.legacy?.in_reply_to_screen_name,
+      userId: user?.rest_id ?? target?.rest_id ?? tweet.legacy?.in_reply_to_user_id_str,
+    };
+  }
+
+  function postText(tweet) {
+    const noteText = tweet.note_tweet?.note_tweet_results?.result?.text ?? tweet.note_tweet?.text;
+    if (typeof noteText === "string") return decodeEntities(noteText);
+    const text = tweet.details?.full_text ?? tweet.legacy?.full_text;
+    if (typeof text !== "string") return undefined;
+    const range = tweet.details?.display_text_range ?? tweet.legacy?.display_text_range;
+    const display = Array.isArray(range) && range.length === 2 && range.every(Number.isInteger)
+      ? Array.from(text).slice(range[0], range[1]).join("")
+      : text;
+    return decodeEntities(display);
+  }
+
+  function count(value) {
+    if ((typeof value !== "number" && typeof value !== "string") || value === "") return undefined;
+    const n = Number(value);
+    return Number.isSafeInteger(n) && n >= 0 ? n : undefined;
+  }
+
   // Walk any JSON value and collect post stats: [{ id, views?, replies?, likes?, at?, to?, author?, authorFollowers?, inReplyTo?, text? }].
   function collectPosts(root, me) {
     const out = new Map();
@@ -67,37 +102,23 @@
       }
       if (v.__typename === "Tweet" && v.rest_id) {
         const post = { id: String(v.rest_id) };
-        if (v.views && v.views.count != null) {
-          const n = Number(v.views.count);
-          if (Number.isFinite(n) && n >= 0) post.views = n;
-        }
-        if (v.legacy && v.legacy.reply_count != null) {
-          const r = Number(v.legacy.reply_count);
-          if (Number.isFinite(r) && r >= 0) post.replies = r;
-        }
-        if (v.legacy && v.legacy.favorite_count != null) {
-          const l = Number(v.legacy.favorite_count);
-          if (Number.isFinite(l) && l >= 0) post.likes = l;
-        }
-        if (v.legacy && v.legacy.created_at) {
-          const t = Date.parse(v.legacy.created_at);
-          if (Number.isFinite(t)) post.at = t;
-        }
+        const fields = {
+          views: count(v.views?.count),
+          replies: count(v.counts?.reply_count ?? v.legacy?.reply_count),
+          likes: count(v.counts?.favorite_count ?? v.legacy?.favorite_count),
+          at: postTime(v),
+        };
+        for (const [key, value] of Object.entries(fields)) if (Number.isFinite(value)) post[key] = value;
         const user = v.core && v.core.user_results && v.core.user_results.result;
         const author = user && ((user.core && user.core.screen_name) || (user.legacy && user.legacy.screen_name));
         if (typeof author === "string" && author) {
           post.author = author;
         }
-        if (user && user.relationship_counts && user.relationship_counts.followers != null) {
-          const f = Number(user.relationship_counts.followers);
-          if (Number.isFinite(f) && f >= 0) post.authorFollowers = f;
-        }
-        if (v.legacy && typeof v.legacy.in_reply_to_status_id_str === "string" && v.legacy.in_reply_to_status_id_str) {
-          post.inReplyTo = v.legacy.in_reply_to_status_id_str;
-        }
-        if (v.legacy && typeof v.legacy.in_reply_to_screen_name === "string" && v.legacy.in_reply_to_screen_name) {
-          post.to = v.legacy.in_reply_to_screen_name;
-        }
+        const followers = count(user?.relationship_counts?.followers ?? user?.legacy?.followers_count);
+        if (followers !== undefined) post.authorFollowers = followers;
+        const reply = postReply(v);
+        if (typeof reply.id === "string" && reply.id) post.inReplyTo = reply.id;
+        if (typeof reply.handle === "string" && reply.handle) post.to = reply.handle;
         if (me && (me.handle || me.id)) {
           const myHandle = me.handle && typeof me.handle === "string" ? me.handle.toLowerCase() : null;
           const myId = me.id != null ? String(me.id) : null;
@@ -106,24 +127,11 @@
           const isMe = (myId && authorId != null && String(authorId) === myId) ||
                        (myHandle && authorHandle != null && String(authorHandle).toLowerCase() === myHandle);
           if (isMe) {
-            const noteText = v.note_tweet?.note_tweet_results?.result?.text || (typeof v.note_tweet?.text === "string" ? v.note_tweet.text : null);
-            let rawText = null;
-            if (typeof noteText === "string") {
-              rawText = noteText;
-            } else if (v.legacy && typeof v.legacy.full_text === "string") {
-              const range = v.legacy.display_text_range;
-              if (Array.isArray(range) && range.length === 2 && Number.isInteger(range[0]) && Number.isInteger(range[1])) {
-                rawText = Array.from(v.legacy.full_text).slice(range[0], range[1]).join("");
-              } else {
-                rawText = v.legacy.full_text;
-              }
-            }
-            if (typeof rawText === "string") {
-              post.text = Array.from(decodeEntities(rawText)).slice(0, 80).join("");
-            }
+            const value = postText(v);
+            if (value !== undefined) post.text = Array.from(value).slice(0, 80).join("");
           }
         }
-        out.set(post.id, post);
+        out.set(post.id, { ...out.get(post.id), ...post });
       }
       for (const k in v) stack.push(v[k]);
     }
@@ -156,29 +164,15 @@
       return json.errors ? { ok: false } : { shape: "unknown" };
     }
 
-    const noteText = res.note_tweet?.note_tweet_results?.result?.text;
-    let rawText = "";
-    if (typeof noteText === "string") {
-      rawText = noteText;
-    } else if (res.legacy && typeof res.legacy.full_text === "string") {
-      const chars = Array.from(res.legacy.full_text);
-      const range = res.legacy.display_text_range;
-      if (Array.isArray(range) && range.length === 2 && Number.isInteger(range[0]) && Number.isInteger(range[1])) {
-        rawText = chars.slice(range[0], range[1]).join("");
-      } else {
-        rawText = res.legacy.full_text;
-      }
-    } else {
-      return { shape: "unknown" };
-    }
-
-    const text = decodeEntities(rawText);
-    const inReplyTo = typeof res.legacy?.in_reply_to_status_id_str === "string" ? res.legacy.in_reply_to_status_id_str : null;
+    const text = postText(res);
+    if (text === undefined) return { shape: "unknown" };
+    const reply = postReply(res);
+    const inReplyTo = typeof reply.id === "string" ? reply.id : null;
     const isReply = Boolean(inReplyTo);
     const kind = isReply ? "reply" : "post";
-    const to = isReply && typeof res.legacy?.in_reply_to_screen_name === "string" ? res.legacy.in_reply_to_screen_name : null;
+    const to = isReply && typeof reply.handle === "string" ? reply.handle : null;
     const id = res.rest_id != null ? String(res.rest_id) : (res.legacy?.id_str || null);
-    let at = res.legacy?.created_at ? Date.parse(res.legacy.created_at) : NaN;
+    let at = postTime(res);
     if (!Number.isFinite(at)) at = typeof receiveTime === "number" && Number.isFinite(receiveTime) ? receiveTime : Date.now();
     return { ok: true, id, at, kind, text, to, inReplyTo };
   }
@@ -207,7 +201,7 @@
 
     function getUser(u) {
       if (!u || typeof u !== "object") return null;
-      return u.user_results?.result || u.result || u;
+      return u.id_results?.result || u.user_results?.result || u.result || u;
     }
 
     function getUserHandle(user) {
@@ -242,7 +236,7 @@
       }
 
       // 1. Likes from notifications
-      if (v.notification_icon === "heart_icon") {
+      if ((v.icon ?? v.notification_icon) === "heart_icon") {
         const template = v.template;
         if (template && template.__typename === "TimelineNotificationAggregateUserActions") {
           const element = v.clientEventInfo && v.clientEventInfo.element;
@@ -260,7 +254,8 @@
               if (!likerId || !likerHandle) continue;
 
               for (const rawTarget of targetObjects) {
-                const tweet = rawTarget.tweet_results?.result?.tweet || rawTarget.tweet_results?.result || rawTarget.result || rawTarget;
+                const result = rawTarget.id_results?.result ?? rawTarget.tweet_results?.result ?? rawTarget.result ?? rawTarget;
+                const tweet = result.tweet ?? result;
                 if (!tweet || typeof tweet !== "object") continue;
                 const postId = tweet.rest_id || tweet.legacy?.id_str || tweet.id_str;
                 if (!postId) continue;
@@ -300,12 +295,14 @@
           const key = `P:${postId}`;
 
           // Reply
-          const isReply = isTargetMe(legacy.in_reply_to_screen_name, legacy.in_reply_to_user_id_str);
+          const reply = postReply(v);
+          const isReply = isTargetMe(reply.handle, reply.userId);
 
           // Quote
           let isQuote = false;
-          if (!isReply && v.quoted_status_result?.result) {
-            const quoted = v.quoted_status_result.result.tweet || v.quoted_status_result.result;
+          const quotedResult = v.quoted_tweet_results?.result ?? v.quoted_status_result?.result;
+          if (!isReply && quotedResult) {
+            const quoted = quotedResult.tweet || quotedResult;
             const quotedAuthor = quoted.core?.user_results?.result || quoted.author;
             const quotedHandle = getUserHandle(quotedAuthor) || quoted.legacy?.screen_name;
             const quotedId = getUserId(quotedAuthor) || quoted.legacy?.user_id_str;
@@ -316,10 +313,10 @@
 
           // Mention
           let isMention = false;
-          if (!isReply && !isQuote && legacy.entities?.user_mentions) {
-            const mentions = Array.isArray(legacy.entities.user_mentions) ? legacy.entities.user_mentions : [];
-            const range = Array.isArray(legacy.display_text_range) ? legacy.display_text_range : null;
-            const textStart = (range && typeof range[0] === "number") ? range[0] : 0;
+          const mentions = v.mention_entities ?? legacy.entities?.user_mentions;
+          if (!isReply && !isQuote && Array.isArray(mentions)) {
+            const range = v.details?.display_text_range ?? legacy.display_text_range;
+            const textStart = Array.isArray(range) && typeof range[0] === "number" ? range[0] : 0;
 
             for (const m of mentions) {
               if (!m || typeof m !== "object") continue;
@@ -339,7 +336,7 @@
           else if (isMention) kind = "mention";
 
           if (kind && !out.has(key)) {
-            const at = (legacy.created_at && Date.parse(legacy.created_at)) || Date.now();
+            const at = postTime(v) || Date.now();
             out.set(key, {
               kind,
               from: {
@@ -359,8 +356,26 @@
     return [...out.values()];
   }
 
+  // X's streamed page embeds the same GraphQL payload as a JSON string in a relay record.
+  // Extract the JSON value without executing the surrounding script.
+  function preloadedPayloads(source) {
+    if (!/\brequestId:\s*\d+/.test(source) || !/\\"(?:__typename|search_by_raw_query)\\"/.test(source)) return [];
+    const payloads = [];
+    for (const match of source.matchAll(/\bvalue:\s*("(?:[^"\\]|\\[\s\S])*")/g)) {
+      const literal = match[1];
+      if (!literal.startsWith('"{') || !/\\"(?:__typename|search_by_raw_query)\\"/.test(literal)) continue;
+      try {
+        const payload = JSON.parse(JSON.parse(literal));
+        if (payload?.data && typeof payload.data === "object") payloads.push(payload);
+      } catch (_) {
+        // An unrelated script value, or an incomplete stream record.
+      }
+    }
+    return payloads;
+  }
+
   if (typeof module !== "undefined" && module.exports) {
-    module.exports = { collectRelations, collectViews, collectPosts, collectFriendship, collectCreated, collectInbound };
+    module.exports = { collectRelations, collectViews, collectPosts, collectFriendship, collectCreated, collectInbound, preloadedPayloads };
     return;
   }
 
@@ -379,20 +394,25 @@
   let currentMe = { handle: null, id: null };
 
   function updateMeFromViewer(json) {
-    try {
-      const viewer = json?.data?.viewer_v2?.user_results?.result;
-      if (viewer) {
-        if (viewer.rest_id) currentMe.id = String(viewer.rest_id);
-        const h = viewer.core?.screen_name || viewer.legacy?.screen_name;
-        if (h) currentMe.handle = h;
-      }
-    } catch (_) {}
+    const container = json?.data?.viewer_v2 ?? json?.data?.viewer;
+    const viewer = container?.user_results?.result;
+    if (viewer?.rest_id) currentMe.id = String(viewer.rest_id);
+    const handle = viewer?.core?.screen_name ?? viewer?.legacy?.screen_name;
+    if (typeof handle === "string") currentMe.handle = handle;
+    return viewer;
   }
 
   function getMe() {
     try {
+      const initial = window.__INITIAL_DATA__;
+      if (!currentMe.id && /^\d{1,20}$/.test(initial?.viewerId)) currentMe.id = String(initial.viewerId);
+      if (!currentMe.handle && /^[A-Za-z0-9_]{1,15}$/.test(initial?.viewerScreenName)) {
+        currentMe.handle = initial.viewerScreenName;
+      }
       if (!currentMe.handle && typeof document !== "undefined") {
-        const a = document.querySelector('a[data-testid="AppTabBar_Profile_Link"]');
+        const a = document.querySelector(
+          'a[data-testid="AppTabBar_Profile_Link"], nav a[aria-label="Profile"], nav a[aria-label="个人资料"], nav a[aria-label="個人資料"]'
+        );
         const m = a && (a.getAttribute("href") || "").match(/^\/([A-Za-z0-9_]{1,15})$/);
         if (m) currentMe.handle = m[1];
       }
@@ -423,28 +443,52 @@
 
   function emit(json, url, ok = true) {
     try {
-      if (json) updateMeFromViewer(json);
+      const viewer = updateMeFromViewer(json);
       const me = getMe();
       const u = ok ? collectRelations(json) : [];
+      const viewerFollowers = count(viewer?.relationship_counts?.followers ?? viewer?.legacy?.followers_count);
+      if (ok && me?.handle && viewerFollowers !== undefined &&
+          !u.some(entry => entry.handle.toLowerCase() === me.handle.toLowerCase() && entry.followers !== undefined)) {
+        u.unshift({ handle: me.handle, id: me.id, followers: viewerFollowers });
+      }
       const v = ok ? collectPosts(json, me) : [];
       const f = ok ? collectFriendship(url, json) : [];
       const created = collectCreated(url, json, ok);
       const c = created ? [created] : [];
       const n = (ok && me) ? collectInbound(json, me) : [];
-      if (!u.length && !v.length && !f.length && !c.length && !n.length) return;
       // Strings cross the MAIN/isolated world boundary reliably; objects may not.
-      dispatch({ u, v, f, c, n, at: Date.now() });
+      if (u.length || v.length || f.length || c.length || n.length) dispatch({ u, v, f, c, n, at: Date.now() });
     } catch (_) {
       // Never let Xhandy break X.
     }
   }
 
+  const scannedScripts = new WeakSet();
+  function readPreloaded(script) {
+    if (script?.nodeName !== "SCRIPT" || script.hasAttribute("src") || scannedScripts.has(script)) return;
+    const source = script.textContent;
+    if (!source) return;
+    scannedScripts.add(script);
+    for (const payload of preloadedPayloads(source)) emit(payload, "");
+  }
+
+  // Some streamed records remove their script element immediately after running.
+  const preloadObserver = new MutationObserver((records) => {
+    for (const record of records) {
+      readPreloaded(record.target);
+      for (const node of record.addedNodes) readPreloaded(node);
+    }
+  });
+  preloadObserver.observe(document, { childList: true, subtree: true });
+  Array.from(document.scripts).forEach(readPreloaded);
+  window.addEventListener("load", () => preloadObserver.disconnect(), { once: true });
+
   const origFetch = window.fetch;
   window.fetch = function (input, init) {
     const p = origFetch.apply(this, arguments);
     try {
-      const url = typeof input === "string" ? input : input && input.url;
-      if (url && API.test(url)) {
+      const url = typeof input === "string" ? input : input?.url ?? input?.href;
+      if (url && (API.test(url) || FRIENDSHIP.test(url))) {
         const isPost = POST_URL.test(url);
         if (isPost) emitSeen();
         // Every step is caught: a failure here must never surface as an error, on X or in chrome://extensions.
@@ -481,7 +525,7 @@
   XMLHttpRequest.prototype.open = function (method, url) {
     try {
       const href = url && String(url);
-      if (href && API.test(href)) {
+      if (href && (API.test(href) || FRIENDSHIP.test(href))) {
         const isPost = POST_URL.test(href);
         if (isPost) emitSeen();
         this.addEventListener("load", function () {

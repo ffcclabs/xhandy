@@ -27,6 +27,10 @@
     search: ["M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14z", "M20 20l-3.5-3.5"],
     lock: ["M7 11h10a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2z", "M8 11V7a4 4 0 0 1 8 0v4"],
     chevron: ["M9 6l6 6-6 6"],
+    replyEdit: ["M4 20l4-.9L20 7a2.1 2.1 0 0 0-3-3L5 16zM15 6l3 3"],
+    home: ["M3 11l9-8 9 8M5 10v11h5v-6h4v6h5V10"],
+    bell: ["M6 9a6 6 0 0 1 12 0c0 4 1 5 3 7H3c2-2 3-3 3-7zM10 20a2 2 0 0 0 4 0"],
+    grid: ["M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"],
   };
 
   function icon(name, size) {

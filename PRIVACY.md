@@ -17,6 +17,7 @@ It is not synced to other devices and is never sent anywhere.
 
 - **Settings** you choose on the Options page (feature switches, limits, thresholds, accounts to highlight, and the stats bar position).
 - **Daily counts**: likes, replies, posts, follows, unfollows, time spent on X, and a daily snapshot of your follower count (when X provides it), per day.
+- **Foreground time on X**: start and end times of foreground intervals, page category, and the collection switch. Time tracking stores no page addresses or editor text. You can pause it from the time dashboard.
 - **Recent follow and unfollow times**: timestamps of up to 100 recent follows and 100 recent unfollows,
   dropped after 24 hours, used only to remind you when you follow or unfollow too fast within a short window.
 - **Interaction counts per account**: how many times you liked or replied to an account, and when you last did;
@@ -52,6 +53,7 @@ It is not synced to other devices and is never sent anywhere.
 ## Your control
 
 - Export all data to a JSON file, import it, or delete all of it from the Options page.
+- Deleting all data also removes any daily sync records kept by earlier builds.
 - Removing the extension deletes all of its data from your browser.
 
 ## Changes

@@ -449,13 +449,15 @@ test("hook emits candidate inbound entries in n field", async () => {
       },
     },
     document: {
+      scripts: [],
       querySelector(sel) {
-        if (sel === 'a[data-testid="AppTabBar_Profile_Link"]') {
+        if (sel.includes('a[data-testid="AppTabBar_Profile_Link"]')) {
           return { getAttribute: () => "/viewer_jack" };
         }
         return null;
       },
     },
+    MutationObserver: class { observe() {} },
     XMLHttpRequest: class {},
     CustomEvent: class {
       constructor(type, init) {

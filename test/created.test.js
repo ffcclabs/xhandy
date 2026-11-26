@@ -255,6 +255,8 @@ function setupHookContext(fakeFetch = null) {
 
   const ctx = {
     window,
+    document: { scripts: [] },
+    MutationObserver: class { observe() {} },
     XMLHttpRequest: FakeXHR,
     CustomEvent,
     Date,

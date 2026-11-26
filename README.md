@@ -59,7 +59,8 @@ That is the point: you get faster without anything that looks like a bot to X.
 - **Duplicate-reply warning**: while you type, warns if the reply is very similar to one you sent recently,
   or if you are about to send the same short reply ("great!", "加油") for the third time.
   Repetitive replies are what spam filters look for.
-- **Daily stats**: a rounded pill in the bottom-right corner with today's likes, replies, posts, follows and time on X, plus an optional daily reply goal. It sits where it won't cover the reply box, and you can drag it anywhere in the window (clamped inside on resize; position saved locally and can be reset in Options). `Alt+H` hides it, and it fades while you scroll.
+- **Daily stats**: a rounded pill in the bottom-right corner with today's likes, replies, posts, follows and time on X, plus an optional daily reply goal. It sits where it won't cover the reply box, and you can drag it anywhere in the window (clamped inside on resize; position saved locally and can be reset in Options). `Alt+H` hides it, and it fades while you scroll. Click the time in the stats bar or toolbar popup to open a daily breakdown of foreground time across the home timeline, post details, reply editing, notifications, and other X pages. The dashboard includes date history and a pause switch.
+- On the modern post-detail page, the bottom-right badge follows the main post or the reply you select, outside the thread's layout.
 - **Toolbar popup**: today's five numbers, a 7-day replies bar chart with weekly total and daily average, quick-access rows for Review (`Alt+R`), Key accounts (with quiet count and `Alt+K`) and Not following back (with count and `Alt+U`), and an Options button.
 - **Looks at home on X**: post badges use X's own colours and follow its Default, Dim and Lights out themes.
   Xhandy's own surfaces (stats bar, panels, toasts, popup, settings) share one neutral look matching X, stroke SVG icons, and proportional numbers with tabular figures. Toasts ignore the mouse
@@ -98,6 +99,7 @@ Keep the folder where it is: the extension ID, and with it your data, is tied to
   posts you replied to (for the `✓ replied` mark), your own handle and follower count, how often each account
   liked, replied to, quoted or mentioned you, up to 20,000 ids of those interactions so each is counted once,
   up to 1,000 key accounts you starred, with the time each was added, up to 5,000 private notes you wrote about accounts (status, tags, text, and when each was created and last edited), and up to 2,000 records of your own posts and replies (post id, reply or post kind, created time, account replied to, the first 80 characters of your text, latest views/likes/reply count and when received, and reply context such as parent creation time, parent author followers, your followers, and parent views per hour; oldest by creation time dropped first, used for the Review view).
+- Foreground timing keeps local interval timestamps, page categories, and the pause switch in extension storage. Timing does not store page URLs or editor text.
 - In tab session storage (`sessionStorage`): panel open state (view, search text, scroll position) across reloads within the same tab, cleared when the panel or tab is closed.
 - `src/page-hook.js` runs in the page so it can read X's own API responses (follow relationships,
   view counts, and X's answers to your own follows, unfollows, posts and replies). It clones responses and never
@@ -153,6 +155,8 @@ Xhandy 是独立项目，与 X Corp. 没有任何关联，也未获其认可或�
 ### 怎么用
 
 装好后不用做任何设置，正常刷 X 就行：
+
+点统计条或工具栏弹窗里的「在线」，可按日期查看前台总时长，以及首页时间线、帖子详情、回复编辑、通知和其他页面的用时。计时面板支持暂停和恢复采集。新版帖子详情页在右下角显示主帖的角标，点选回复时可以切换到对应回复。
 
 ![热帖标记：发布 2 小时、每小时 64 万浏览，标红并带 🔥](docs/heat-zh.png)
 
